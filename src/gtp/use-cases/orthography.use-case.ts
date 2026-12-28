@@ -1,52 +1,59 @@
-import OpenAI from "openai";
+import { BadGatewayException } from '@nestjs/common';
+import OpenAI from 'openai';
 
 interface Options {
-
-    prompt: string;
+  prompt: string;
+  model: string;
+  maxTokens?: number;
 }
 
+export interface OrthographyResult {
+  userScore: number;
+  errors: string[];
+  message: string;
+}
 
-export const orthographyCheckUseCase = async( openai: OpenAI, options: Options ) => {
+const SYSTEM_PROMPT = `
+Te serán proveídos textos en español con posibles errores ortográficos y gramaticales.
+Las palabras usadas deben existir en el diccionario de la RAE.
+Tu tarea es corregirlos y devolver las soluciones, junto con un porcentaje de acierto del usuario.
+Si no hay errores, devuelve un mensaje de felicitaciones.
+Responde solo en formato JSON con esta estructura:
+{
+  "userScore": number,
+  "errors": string[], // ["error -> solución"]
+  "message": string // usa emojis y texto para felicitar al usuario
+}`;
 
-    const { prompt } = options;
-    
+export const orthographyCheckUseCase = async (
+  openai: OpenAI,
+  { prompt, model, maxTokens = 1000 }: Options,
+): Promise<OrthographyResult> => {
+  let content: string | null;
+  try {
     const completion = await openai.chat.completions.create({
-        messages: [
-            { role: "system", 
-            content: `
-                Te seran proveidos textos en español con posibles errores ortograficos y gramaticales,
-                Las palabras usadas deben de existir en el diccionario d ela RAE,
-                Debes responder en formato JSON,
-                tu tarea es corregirlos y retornar informacion soluciones,
-                tambien debes dar un porcentaje de acierto por el usuario,
-
-                Si no hay errores, debes retornar un mensaje de felicitaciones
-
-                Ejemplo de salida: {
-                    userScore: number,
-                    erores: string[], //['error -> solucion']
-                    message: string, // Usa emojis y textos para felicitar al usuario
-                }
-            `
-            },
-            {
-            role: 'user',
-            content: prompt
-            }
-        
-        ],
-        model: "gpt-3.5-turbo",
-        temperature: 0.3,
-        max_tokens: 150,
-        //ALGUNOS MODELOS SOPORTAN LA CONFIUGRACION DE LA RESPUESTA EN JSON
-       /* model: "gpt-3.5-turbo-1106",
-            response_format: {
-            type: 'json_object'
-        }*/
+      model,
+      messages: [
+        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'user', content: prompt },
+      ],
+      temperature: 0.3,
+      max_tokens: maxTokens,
+      response_format: { type: 'json_object' },
     });
+    content = completion.choices[0].message.content;
+  } catch (error) {
+    throw new BadGatewayException('No se pudo contactar con OpenAI');
+  }
 
-    const jsonResponse = JSON.parse(completion.choices[0].message.content);
-
-    return jsonResponse;
-
-}
+  try {
+    const { userScore, errors, message } = JSON.parse(content);
+    return {
+      userScore: Number(userScore) || 0,
+      errors: Array.isArray(errors) ? errors : [],
+      message: String(message ?? ''),
+    };
+  } catch (error) {
+    throw new BadGatewayException('La respuesta del modelo no es válida');
+  }
+};
